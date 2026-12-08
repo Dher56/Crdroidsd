@@ -1,112 +1,45 @@
-import sys
-import struct
+name: Build crDroid 11 SD Card Pack
 
-def sdat2img(transfer_list_file, new_dat_file, output_img_file):
-    with open(transfer_list_file, 'r') as f:
-        lines = [line.strip() for line in f if line.strip()]
+on:
+  workflow_dispatch:
 
-    version = int(lines[0])
-    new_blocks = int(lines[1])
+jobs:
+  build:
+    runs-on: ubuntu-latest
 
-    # Cari blok maksimum untuk menentukan ukuran image
-    max_block = 0
-    commands = lines[4:] if version >= 2 else lines[2:]
-    for cmd in commands:
-        parts = cmd.split()
-        if not parts:
-            continue
-        op = parts[0]
-        if op in ('new', 'erase', 'zero'):
-            ranges = [int(x) for x in parts[1].split(',')]
-            count = ranges[0]
-            idx = 1
-            for _ in range(count // 2):
-                start = ranges[idx]
-                end = ranges[idx + 1]
-                if end > max_block:
-                    max_block = end
-                idx += 2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-    block_size = 4096
-    total_size = max(max_block, new_blocks) * block_size
+      - name: Setup tools and ROM
+        run: |
+          set -e
+          sudo apt-get update -y
+          sudo apt-get install -y brotli unzip curl p7zip-full cpio android-sdk-libsparse-utils
 
-    with open(output_img_file, 'wb') as out_f:
-        out_f.truncate(total_size)
+          mkdir -p work/rom work/tools work/out
 
-    with open(new_dat_file, 'rb') as dat_f, open(output_img_file, 'r+b') as out_f:
-        for cmd in commands:
-            parts = cmd.split()
-            if not parts:
-                continue
-            op = parts[0]
-            if op == 'new':
-                ranges = [int(x) for x in parts[1].split(',')]
-                count = ranges[0]
-                idx = 1
-                for _ in range(count // 2):
-                    start = ranges[idx]
-                    end = ranges[idx + 1]
-                    n_blk = end - start
-                    data = dat_f.read(n_blk * block_size)
-                    out_f.seek(start * block_size)
-                    out_f.write(data)
-                    idx += 2
-            elif op in ('erase', 'zero'):
-                ranges = [int(x) for x in parts[1].split(',')]
-                count = ranges[0]
-                idx = 1
-                for _ in range(count // 2):
-                    start = ranges[idx]
-                    end = ranges[idx + 1]
-                    n_blk = end - start
-                    out_f.seek(start * block_size)
-                    out_f.write(b'\x00' * (n_blk * block_size))
-                    idx += 2
+          curl -fL "https://github.com/Dher56/Crdroidsd/releases/download/rom-src/crDroidAndroid-11.0-20250629-Mi8937_4_19-v7.53-security.zip" -o work/rom.zip
+          unzip -q work/rom.zip -d work/rom
 
-def patch_fstab(fstab_path, p2, p3, p4, p5):
-    try:
-        with open(fstab_path, 'r', errors='ignore') as f:
-            content = f.read()
-    except Exception:
-        return
+          cd work/rom
+          [ -f system.new.dat.br ] && brotli -d system.new.dat.br -o system.new.dat
+          [ -f vendor.new.dat.br ] && brotli -d vendor.new.dat.br -o vendor.new.dat
+          ls -lh system.new.dat* vendor.new.dat* vendor.transfer.list || true
 
-    lines = content.splitlines()
-    new_lines = []
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith('#'):
-            new_lines.append(line)
-            continue
-        cols = line.split()
-        if len(cols) >= 2:
-            mount_point = cols[1]
-            if mount_point == '/system':
-                cols[0] = p2
-                line = '  '.join(cols)
-            elif mount_point == '/vendor':
-                cols[0] = p3
-                line = '  '.join(cols)
-            elif mount_point == '/cache':
-                cols[0] = p4
-                line = '  '.join(cols)
-            elif mount_point == '/data':
-                cols[0] = p5
-                line = '  '.join(cols)
-        new_lines.append(line)
+      - name: Convert partitions to raw images
+        run: |
+          set -e
+          cd work/rom
+          python3 ../../scripts/patch_crdroid_sd.py sdat2img system.transfer.list system.new.dat ../out/system.img
+          python3 ../../scripts/patch_crdroid_sd.py sdat2img vendor.transfer.list vendor.new.dat ../out/vendor.img
+          ls -lh ../out/system.img ../out/vendor.img
 
-    with open(fstab_path, 'w') as f:
-        f.write('\n'.join(new_lines) + '\n')
+      - name: Patch vendor and boot for SD card
+        run: |
+          set -e
+          mkdir -p work/mnt/vendor work/boot_unpack work/out
 
-def main():
-    if len(sys.argv) < 2:
-        sys.exit(1)
-    mode = sys.argv[1]
-    if mode == 'sdat2img' and len(sys.argv) >= 5:
-        sdat2img(sys.argv[2], sys.argv[3], sys.argv[4])
-    elif mode == 'fstab' and len(sys.argv) >= 7:
-        patch_fstab(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6])
-    else:
-        sys.exit(1)
-
-if __name__ == '__main__':
-    main()
+          sudo mount -o loop work/out/vendor.img work/mnt/vendor
+          for f in work/mnt/vendor/etc/fstab*; do
+            [ -f "$f" ] && sudo python3 scripts/patch_crdroid_sd.py fstab "$f"
