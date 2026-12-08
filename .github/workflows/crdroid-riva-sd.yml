@@ -1,110 +1,63 @@
-import sys
-import re
-
-
-def rangeset(src):
-    src_list = src.split()
-    num = int(src_list[0])
-    if num % 2 != 0:
-        raise ValueError("Odd range count")
-    return [(int(src_list[i]), int(src_list[i + 1])) for i in range(1, num + 1, 2)]
-
-
-def sdat2img(transfer_list, new_dat, output_img, block_size=4096):
-    with open(output_img, "wb") as out_f, open(new_dat, "rb") as dat_f, open(
-        transfer_list, "r", encoding="utf-8", errors="ignore"
-    ) as tr_f:
-        version = int(tr_f.readline().strip())
-        _ = tr_f.readline()
-        if version >= 2:
-            _ = tr_f.readline()
-            _ = tr_f.readline()
-
-        for line in tr_f:
-            parts = line.strip().split(" ", 1)
-            if not parts or parts[0] in ("", "#"):
-                continue
-            cmd = parts[0]
-            if cmd == "new" and len(parts) > 1:
-                for start, end in rangeset(parts[1]):
-                    out_f.seek(start * block_size)
-                    remaining = (end - start) * block_size
-                    while remaining > 0:
-                        chunk = dat_f.read(min(remaining, 1048576))
-                        if not chunk:
-                            break
-                        out_f.write(chunk)
-                        remaining -= len(chunk)
-            elif cmd == "zero" and len(parts) > 1:
-                for start, end in rangeset(parts[1]):
-                    out_f.seek(start * block_size)
-                    out_f.write(b"\x00" * ((end - start) * block_size))
-
-
-def patch_fstab(path, sys_dev, ven_dev, data_dev, cache_dev):
-    with open(path, "r", encoding="utf-8", errors="ignore") as f:
-        lines = f.readlines()
-
-    out = []
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            out.append(line)
-            continue
-        parts = re.split(r"\s+", stripped)
-        if len(parts) >= 5:
-            mnt = parts[1]
-            if mnt in ("/", "/system", "/system_root"):
-                parts[0] = sys_dev
-            elif mnt == "/vendor":
-                parts[0] = ven_dev
-            elif mnt == "/data":
-                parts[0] = data_dev
-            elif mnt == "/cache":
-                parts[0] = cache_dev
-
-            flags = [
-                fl
-                for fl in parts[3].split(",")
-                if not fl.startswith(
-                    (
-                        "verify",
-                        "avb",
-                        "forceencrypt",
-                        "fileencryption",
-                        "encryptable",
-                        "keydirectory",
-                        "inlinecrypt",
-                    )
-                )
-            ]
-            parts[3] = ",".join(flags) if flags else "defaults"
-
-            fsmgr = [
-                fl
-                for fl in parts[4].split(",")
-                if not fl.startswith(
-                    ("verify", "avb", "forceencrypt", "fileencryption", "encryptable", "keydirectory", "quota")
-                )
-            ]
-            parts[4] = ",".join(fsmgr) if fsmgr else "wait"
-
-            line = "\t".join(parts) + "\n"
-        out.append(line)
-
-    with open(path, "w", encoding="utf-8") as f:
-        f.writelines(out)
-
-
-def main():
-    mode = sys.argv[1]
-    if mode == "sdat2img":
-        sdat2img(sys.argv[2], sys.argv[3], sys.argv[4])
-    elif mode == "fstab":
-        patch_fstab(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6])
-    else:
-        sys.exit(2)
-
-
-if __name__ == "__main__":
-    main()
+name: Build crDroid 11 SD Card Pack
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup tools and ROM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq brotli python3 e2fsprogs android-sdk-libsparse-utils file unzip curl cpio gzip lz4
+          mkdir -p tools work/rom work/out work/mnt_ven work/boot
+          curl -fsSL "https://github.com/topjohnwu/Magisk/releases/latest/download/app-release.apk" -o tools/magisk.apk
+          unzip -qj tools/magisk.apk "lib/x86_64/libmagiskboot.so" -d tools/
+          mv tools/libmagiskboot.so tools/magiskboot
+          chmod +x tools/magiskboot
+          curl -fsSL -A "Mozilla/5.0" "https://downloads.sourceforge.net/project/crdroid7-mi8937/ROM/crDroidAndroid-11.0-20250629-Mi8937_4_19-v7.53-security.zip" -o work/rom.zip
+          unzip -oq work/rom.zip -d work/rom
+      - name: Convert partitions to raw images
+        run: |
+          cd work/rom
+          [ -f system.new.dat.br ] && brotli -d system.new.dat.br -o system.new.dat
+          [ -f vendor.new.dat.br ] && brotli -d vendor.new.dat.br -o vendor.new.dat
+          python3 ../../scripts/patch_crdroid_sd.py sdat2img system.transfer.list system.new.dat ../out/system_raw.img
+          python3 ../../scripts/patch_crdroid_sd.py sdat2img vendor.transfer.list vendor.new.dat ../out/vendor_raw.img
+          if file ../out/system_raw.img | grep -qi "sparse"; then simg2img ../out/system_raw.img ../out/system-sd.img; else mv ../out/system_raw.img ../out/system-sd.img; fi
+          if file ../out/vendor_raw.img | grep -qi "sparse"; then simg2img ../out/vendor_raw.img ../out/vendor-sd.img; else mv ../out/vendor_raw.img ../out/vendor-sd.img; fi
+          rm -f ../out/system_raw.img ../out/vendor_raw.img
+          e2fsck -fy ../out/system-sd.img || true
+          e2fsck -fy ../out/vendor-sd.img || true
+      - name: Patch vendor and boot for SD card
+        run: |
+          sudo mount -o loop,rw work/out/vendor-sd.img work/mnt_ven
+          sudo find work/mnt_ven/etc -maxdepth 2 -name "fstab*" -exec sudo python3 scripts/patch_crdroid_sd.py fstab {} /dev/block/mmcblk1p2 /dev/block/mmcblk1p3 /dev/block/mmcblk1p4 /dev/block/mmcblk1p5 \;
+          sudo mkdir -p work/mnt_ven/bin work/mnt_ven/etc/init
+          printf '#!/vendor/bin/sh\nsleep 2\n[ -e /sys/bus/i2c/drivers/edt_ft5x06/1-0038 ] && echo "1-0038" > /sys/bus/i2c/drivers/edt_ft5x06/unbind 2>/dev/null\n' | sudo tee work/mnt_ven/bin/disable_ghost_touch.sh >/dev/null
+          sudo chmod 0755 work/mnt_ven/bin/disable_ghost_touch.sh
+          printf 'on boot\n    exec u:r:vendor_init:s0 -- /vendor/bin/sh /vendor/bin/disable_ghost_touch.sh\n\non property:sys.boot_completed=1\n    exec u:r:vendor_init:s0 -- /vendor/bin/sh /vendor/bin/disable_ghost_touch.sh\n' | sudo tee work/mnt_ven/etc/init/disable_ghost_touch.rc >/dev/null
+          sudo chmod 0644 work/mnt_ven/etc/init/disable_ghost_touch.rc
+          sync
+          sudo umount work/mnt_ven
+          cp work/rom/boot.img work/boot/boot.img
+          cd work/boot
+          ../../tools/magiskboot unpack boot.img
+          if [ -f header ]; then
+            CUR=$(grep -E '^cmdline=' header | cut -d'=' -f2- || true)
+            echo "$CUR" | grep -q "rootwait" || sed -i "s|^cmdline=.*|cmdline=${CUR} rootwait|" header
+          fi
+          if [ -f ramdisk.cpio ]; then
+            mkdir -p ramdisk_dir && cd ramdisk_dir
+            cpio -idm < ../ramdisk.cpio || true
+            find . -name "fstab*" -exec python3 ../../../scripts/patch_crdroid_sd.py fstab {} /dev/block/mmcblk1p2 /dev/block/mmcblk1p3 /dev/block/mmcblk1p4 /dev/block/mmcblk1p5 \;
+            find . | cpio -o -H newc > ../ramdisk.cpio
+            cd ..
+          fi
+          ../../tools/magiskboot repack boot.img ../out/boot-sd.img
+      - name: Pack and upload artifact
+        run: tar -czf work/crdroid-riva-sdcard-pack.tar.gz -C work/out boot-sd.img system-sd.img vendor-sd.img
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crdroid-riva-sdcard-pack
+          path: work/crdroid-riva-sdcard-pack.tar.gz
