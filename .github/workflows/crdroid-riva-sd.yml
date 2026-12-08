@@ -16,9 +16,32 @@ jobs:
           chmod +x tools/magiskboot
 
           ROM_FILE="crDroidAndroid-11.0-20250629-Mi8937_4_19-v7.53-security.zip"
-          curl -fsSL -A "Mozilla/5.0" "https://downloads.sourceforge.net/project/crdroid7-mi8937/ROM/${ROM_FILE}" -o work/rom.zip || curl -fsSL -A "Mozilla/5.0" "https://sourceforge.net/projects/crdroid7-mi8937/files/ROM/${ROM_FILE}/download" -o work/rom.zip || curl -fsSL -A "Mozilla/5.0" "https://master.dl.sourceforge.net/project/crdroid7-mi8937/ROM/${ROM_FILE}?viasf=1" -o work/rom.zip
-          unzip -tq work/rom.zip
+          URLS="
+          https://cfhcable.dl.sourceforge.net/project/crdroid7-mi8937/ROM/${ROM_FILE}
+          https://pilotfiber.dl.sourceforge.net/project/crdroid7-mi8937/ROM/${ROM_FILE}
+          https://gigenet.dl.sourceforge.net/project/crdroid7-mi8937/ROM/${ROM_FILE}
+          https://excellmedia.dl.sourceforge.net/project/crdroid7-mi8937/ROM/${ROM_FILE}
+          https://downloads.sourceforge.net/project/crdroid7-mi8937/ROM/${ROM_FILE}?use_mirror=cfhcable
+          "
+
+          OK=0
+          for u in $URLS; do
+            echo "Trying: $u"
+            rm -f work/rom.zip
+            if curl -fsSL -A "Mozilla/5.0 (Linux; Android 11)" -e "https://sourceforge.net/" "$u" -o work/rom.zip && unzip -tq work/rom.zip >/dev/null 2>&1; then
+              echo "Downloaded valid ROM ZIP from: $u"
+              OK=1
+              break
+            fi
+          done
+
+          if [ "$OK" -eq 0 ]; then
+            echo "All SourceForge mirrors returned 403/invalid zip"
+            exit 1
+          fi
+
           unzip -oq work/rom.zip -d work/rom
+          ls -lh work/rom
       - name: Convert partitions to raw images
         run: |
           cd work/rom
@@ -27,11 +50,3 @@ jobs:
           python3 ../../scripts/patch_crdroid_sd.py sdat2img system.transfer.list system.new.dat ../out/system_raw.img
           python3 ../../scripts/patch_crdroid_sd.py sdat2img vendor.transfer.list vendor.new.dat ../out/vendor_raw.img
           if file ../out/system_raw.img | grep -qi "sparse"; then simg2img ../out/system_raw.img ../out/system-sd.img; else mv ../out/system_raw.img ../out/system-sd.img; fi
-          if file ../out/vendor_raw.img | grep -qi "sparse"; then simg2img ../out/vendor_raw.img ../out/vendor-sd.img; else mv ../out/vendor_raw.img ../out/vendor-sd.img; fi
-          rm -f ../out/system_raw.img ../out/vendor_raw.img
-          e2fsck -fy ../out/system-sd.img || true
-          e2fsck -fy ../out/vendor-sd.img || true
-      - name: Patch vendor and boot for SD card
-        run: |
-          sudo mount -o loop,rw work/out/vendor-sd.img work/mnt_ven
-          sudo find work/mnt_ven/etc -maxdepth 2 -name "fstab*" -exec sudo python3 scripts/patch_crdroid_sd.py fstab {} /dev/block/mmcblk1p2 /dev/block/mmcblk1p3 /dev/block/mmcblk1p4 /dev
