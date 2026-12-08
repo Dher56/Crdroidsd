@@ -9,19 +9,50 @@ jobs:
       - name: Setup tools and ROM
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq brotli python3 e2fsprogs android-sdk-libsparse-utils file unzip curl jq cpio gzip lz4
+          sudo apt-get install -y -qq brotli python3 e2fsprogs android-sdk-libsparse-utils file unzip curl jq cpio gzip lz4 abootimg mkbootimg
           mkdir -p tools work/rom work/out work/mnt_ven work/boot
 
-          MAGISK_URL=$(curl -fsSL "https://api.github.com/repos/topjohnwu/Magisk/releases/latest" \
-            | jq -r '.assets[]?.browser_download_url' \
-            | grep -iE '\.apk$' \
-            | head -n 1 || true)
-          [ -n "$MAGISK_URL" ] || MAGISK_URL="https://github.com/topjohnwu/Magisk/releases/latest/download/Magisk-v28.1.apk"
-          echo "Downloading Magisk from: $MAGISK_URL"
-          curl -fsSL "$MAGISK_URL" -o tools/magisk.apk
-          unzip -qj tools/magisk.apk "lib/x86_64/libmagiskboot.so" -d tools/
-          mv tools/libmagiskboot.so tools/magiskboot
-          chmod +x tools/magiskboot
+          MAGISK_URLS=$(curl -fsSL -H "User-Agent: Mozilla/5.0" "https://api.github.com/repos/topjohnwu/Magisk/releases" \
+            | jq -r '.[].assets[]?.browser_download_url' \
+            | grep -iE '\.apk$' || true)
+
+          GOT_MAGISK=0
+          for u in $MAGISK_URLS; do
+            echo "Trying Magisk APK: $u"
+            if curl -fsSL -A "Mozilla/5.0" "$u" -o tools/magisk.apk && unzip -qj tools/magisk.apk "lib/x86_64/libmagiskboot.so" -d tools/ 2>/dev/null; then
+              mv tools/libmagiskboot.so tools/magiskboot
+              chmod +x tools/magiskboot
+              GOT_MAGISK=1
+              break
+            fi
+          done
+
+          if [ "$GOT_MAGISK" -eq 0 ]; then
+            echo "Magisk APK blocked (403), using abootimg fallback"
+            cat <<'MB_EOF' > tools/magiskboot
+          #!/bin/sh
+          set -e
+          cmd="$1"
+          shift || true
+          if [ "$cmd" = "unpack" ]; then
+            img="$1"
+            abootimg -x "$img" bootimg.cfg zImage initrd.img
+            cp bootimg.cfg header
+            cp initrd.img ramdisk.cpio
+          elif [ "$cmd" = "repack" ]; then
+            orig="$1"
+            out="$2"
+            [ -f ramdisk.cpio ] && cp ramdisk.cpio initrd.img
+            cmdline=$(grep -E '^cmdline=' header | cut -d'=' -f2- || true)
+            if [ -n "$cmdline" ]; then
+              abootimg --create "$out" -f bootimg.cfg -k zImage -r initrd.img -c "cmdline=${cmdline}"
+            else
+              abootimg --create "$out" -f bootimg.cfg -k zImage -r initrd.img
+            fi
+          fi
+          MB_EOF
+            chmod +x tools/magiskboot
+          fi
 
           ROM_FILE="crDroidAndroid-11.0-20250629-Mi8937_4_19-v7.53-security.zip"
           curl -fsSL -A "Mozilla/5.0" "https://downloads.sourceforge.net/project/crdroid7-mi8937/ROM/${ROM_FILE}" -o work/rom.zip || \
@@ -35,4 +66,12 @@ jobs:
           [ -f system.new.dat.br ] && brotli -d system.new.dat.br -o system.new.dat
           [ -f vendor.new.dat.br ] && brotli -d vendor.new.dat.br -o vendor.new.dat
           python3 ../../scripts/patch_crdroid_sd.py sdat2img system.transfer.list system.new.dat ../out/system_raw.img
-          python3 ../../scripts/patch_crdroid_sd
+          python3 ../../scripts/patch_crdroid_sd.py sdat2img vendor.transfer.list vendor.new.dat ../out/vendor_raw.img
+          if file ../out/system_raw.img | grep -qi "sparse"; then simg2img ../out/system_raw.img ../out/system-sd.img; else mv ../out/system_raw.img ../out/system-sd.img; fi
+          if file ../out/vendor_raw.img | grep -qi "sparse"; then simg2img ../out/vendor_raw.img ../out/vendor-sd.img; else mv ../out/vendor_raw.img ../out/vendor-sd.img; fi
+          rm -f ../out/system_raw.img ../out/vendor_raw.img
+          e2fsck -fy ../out/system-sd.img || true
+          e2fsck -fy ../out/vendor-sd.img || true
+      - name: Patch vendor and boot for SD card
+        run: |
+          sudo mount -o loop,rw work/out/vendor-sd.
