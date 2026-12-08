@@ -12,37 +12,8 @@ jobs:
           sudo apt-get install -y -qq brotli python3 e2fsprogs android-sdk-libsparse-utils file unzip curl wget aria2 cpio gzip lz4 abootimg
           mkdir -p tools work/rom work/out work/mnt_ven work/boot
 
-          printf '#!/bin/sh\nset -e\ncmd="$1"\nshift \vert{}\vert{} true\nif [ "$cmd" = "unpack" ]; then\n  abootimg -x "$1" bootimg.cfg zImage initrd.img\n  cp bootimg.cfg header\n  cp initrd.img ramdisk.cpio\nelif [ "$cmd" = "repack" ]; then\n  out="$2"\n  [ -f ramdisk.cpio ] && cp ramdisk.cpio initrd.img\n  cmdline=$(grep -E "^cmdline=" header \vert{} cut -d"=" -f2- \vert{}\vert{} true)\n  if [ -n "$cmdline" ]; then\n    abootimg --create "$out" -f bootimg.cfg -k zImage -r initrd.img -c "cmdline=${cmdline}"\n  else\n    abootimg --create "$out" -f bootimg.cfg -k zImage -r initrd.img\n  fi\nfi\n' > tools/magiskboot
+          printf '#!/bin/sh\nset -e\ncmd="$1"\nshift \vert{}\vert{} true\nif [ "$cmd" = "unpack" ]; then\n  abootimg -x "$1" bootimg.cfg zImage initrd.img\n  cp bootimg.cfg header\n  cp initrd.img ramdisk.cpio\nelif [ "$cmd" = "repack" ]; then\n  out="$2"\n  if [ -f ramdisk.cpio ]; then cp ramdisk.cpio initrd.img; fi\n  cmdline=$(grep -E "^cmdline=" header \vert{} cut -d"=" -f2- \vert{}\vert{} true)\n  if [ -n "$cmdline" ]; then\n    abootimg --create "$out" -f bootimg.cfg -k zImage -r initrd.img -c "cmdline=${cmdline}"\n  else\n    abootimg --create "$out" -f bootimg.cfg -k zImage -r initrd.img\n  fi\nfi\n' > tools/magiskboot
           chmod +x tools/magiskboot
 
           ROM_FILE="crDroidAndroid-11.0-20250629-Mi8937_4_19-v7.53-security.zip"
-          PAGE_URL="https://sourceforge.net/projects/crdroid7-mi8937/files/ROM/${ROM_FILE}/download"
-
-          curl -sSL -c work/cookies.txt -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" "$PAGE_URL" -o work/page.html || true
-          DL_URL=$(grep -oE 'https://[^"]+\.dl\.sourceforge\.net/project/crdroid7-mi8937/ROM/[^"]+' work/page.html | head -n 1 || true)
-          [ -n "$DL_URL" ] \vert{}\vert{} DL_URL="https://downloads.sourceforge.net/project/crdroid7-mi8937/ROM/${ROM_FILE}?viasf=1"
-
-          echo "Resolved URL: $DL_URL"
-          wget --load-cookies=work/cookies.txt --referer="$PAGE_URL" --user-agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" -O work/rom.zip "$DL_URL"
-          unzip -tq work/rom.zip
-          unzip -oq work/rom.zip -d work/rom
-          ls -lh work/rom
-      - name: Convert partitions to raw images
-        run: |
-          cd work/rom
-          [ -f system.new.dat.br ] && brotli -d system.new.dat.br -o system.new.dat
-          [ -f vendor.new.dat.br ] && brotli -d vendor.new.dat.br -o vendor.new.dat
-          python3 ../../scripts/patch_crdroid_sd.py sdat2img system.transfer.list system.new.dat ../out/system_raw.img
-          python3 ../../scripts/patch_crdroid_sd.py sdat2img vendor.transfer.list vendor.new.dat ../out/vendor_raw.img
-          if file ../out/system_raw.img | grep -qi "sparse"; then simg2img ../out/system_raw.img ../out/system-sd.img; else mv ../out/system_raw.img ../out/system-sd.img; fi
-          if file ../out/vendor_raw.img | grep -qi "sparse"; then simg2img ../out/vendor_raw.img ../out/vendor-sd.img; else mv ../out/vendor_raw.img ../out/vendor-sd.img; fi
-          rm -f ../out/system_raw.img ../out/vendor_raw.img
-          e2fsck -fy ../out/system-sd.img || true
-          e2fsck -fy ../out/vendor-sd.img || true
-      - name: Patch vendor and boot for SD card
-        run: |
-          sudo mount -o loop,rw work/out/vendor-sd.img work/mnt_ven
-          sudo find work/mnt_ven/etc -maxdepth 2 -name "fstab*" -exec sudo python3 scripts/patch_crdroid_sd.py fstab {} /dev/block/mmcblk1p2 /dev/block/mmcblk1p3 /dev/block/mmcblk1p4 /dev/block/mmcblk1p5 \;
-          sudo mkdir -p work/mnt_ven/bin work/mnt_ven/etc/init
-          printf '#!/vendor/bin/sh\nsleep 2\n[ -e /sys/bus/i2c/drivers/edt_ft5x06/1-0038 ] && echo "1-0038" > /sys/bus/i2c/drivers/edt_ft5x06/unbind 2>/dev/null\n' | sudo tee work/mnt_ven/bin/disable_ghost_touch.sh >/dev/null
-          sudo chmod 0755 work/mnt_ven/bin/
+          GH_ROM_URL="
