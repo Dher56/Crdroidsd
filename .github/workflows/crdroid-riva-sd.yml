@@ -1,12 +1,6 @@
 name: Build crDroid 11 SD Card Pack
 on:
   workflow_dispatch:
-    inputs:
-      rom_url:
-        description: "Direct URL untuk crDroidAndroid-11.0-20250629-Mi8937_4_19-v7.53-security.zip"
-        required: true
-        default: "https://downloads.sourceforge.net/project/crdroid7-mi8937/ROM/crDroidAndroid-11.0-20250629-Mi8937_4_19-v7.53-security.zip"
-        type: string
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,13 +9,21 @@ jobs:
       - name: Setup tools and ROM
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq brotli python3 e2fsprogs android-sdk-libsparse-utils file unzip curl cpio gzip lz4 abootimg
+          sudo apt-get install -y -qq brotli python3 e2fsprogs android-sdk-libsparse-utils file unzip curl wget aria2 cpio gzip lz4 abootimg
           mkdir -p tools work/rom work/out work/mnt_ven work/boot
 
-          printf '#!/bin/sh\nset -e\ncmd="$1"\nshift || true\nif [ "$cmd" = "unpack" ]; then\n  abootimg -x "$1" bootimg.cfg zImage initrd.img\n  cp bootimg.cfg header\n  cp initrd.img ramdisk.cpio\nelif [ "$cmd" = "repack" ]; then\n  out="$2"\n  [ -f ramdisk.cpio ] && cp ramdisk.cpio initrd.img\n  cmdline=$(grep -E "^cmdline=" header | cut -d"=" -f2- || true)\n  if [ -n "$cmdline" ]; then\n    abootimg --create "$out" -f bootimg.cfg -k zImage -r initrd.img -c "cmdline=${cmdline}"\n  else\n    abootimg --create "$out" -f bootimg.cfg -k zImage -r initrd.img\n  fi\nfi\n' > tools/magiskboot
+          printf '#!/bin/sh\nset -e\ncmd="$1"\nshift \vert{}\vert{} true\nif [ "$cmd" = "unpack" ]; then\n  abootimg -x "$1" bootimg.cfg zImage initrd.img\n  cp bootimg.cfg header\n  cp initrd.img ramdisk.cpio\nelif [ "$cmd" = "repack" ]; then\n  out="$2"\n  [ -f ramdisk.cpio ] && cp ramdisk.cpio initrd.img\n  cmdline=$(grep -E "^cmdline=" header \vert{} cut -d"=" -f2- \vert{}\vert{} true)\n  if [ -n "$cmdline" ]; then\n    abootimg --create "$out" -f bootimg.cfg -k zImage -r initrd.img -c "cmdline=${cmdline}"\n  else\n    abootimg --create "$out" -f bootimg.cfg -k zImage -r initrd.img\n  fi\nfi\n' > tools/magiskboot
           chmod +x tools/magiskboot
 
-          curl -fSL -A "Mozilla/5.0" "${{ inputs.rom_url }}" -o work/rom.zip
+          ROM_FILE="crDroidAndroid-11.0-20250629-Mi8937_4_19-v7.53-security.zip"
+          PAGE_URL="https://sourceforge.net/projects/crdroid7-mi8937/files/ROM/${ROM_FILE}/download"
+
+          curl -sSL -c work/cookies.txt -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" "$PAGE_URL" -o work/page.html || true
+          DL_URL=$(grep -oE 'https://[^"]+\.dl\.sourceforge\.net/project/crdroid7-mi8937/ROM/[^"]+' work/page.html | head -n 1 || true)
+          [ -n "$DL_URL" ] \vert{}\vert{} DL_URL="https://downloads.sourceforge.net/project/crdroid7-mi8937/ROM/${ROM_FILE}?viasf=1"
+
+          echo "Resolved URL: $DL_URL"
+          wget --load-cookies=work/cookies.txt --referer="$PAGE_URL" --user-agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" -O work/rom.zip "$DL_URL"
           unzip -tq work/rom.zip
           unzip -oq work/rom.zip -d work/rom
           ls -lh work/rom
@@ -43,29 +45,4 @@ jobs:
           sudo find work/mnt_ven/etc -maxdepth 2 -name "fstab*" -exec sudo python3 scripts/patch_crdroid_sd.py fstab {} /dev/block/mmcblk1p2 /dev/block/mmcblk1p3 /dev/block/mmcblk1p4 /dev/block/mmcblk1p5 \;
           sudo mkdir -p work/mnt_ven/bin work/mnt_ven/etc/init
           printf '#!/vendor/bin/sh\nsleep 2\n[ -e /sys/bus/i2c/drivers/edt_ft5x06/1-0038 ] && echo "1-0038" > /sys/bus/i2c/drivers/edt_ft5x06/unbind 2>/dev/null\n' | sudo tee work/mnt_ven/bin/disable_ghost_touch.sh >/dev/null
-          sudo chmod 0755 work/mnt_ven/bin/disable_ghost_touch.sh
-          printf 'on boot\n    exec u:r:vendor_init:s0 -- /vendor/bin/sh /vendor/bin/disable_ghost_touch.sh\n\non property:sys.boot_completed=1\n    exec u:r:vendor_init:s0 -- /vendor/bin/sh /vendor/bin/disable_ghost_touch.sh\n' | sudo tee work/mnt_ven/etc/init/disable_ghost_touch.rc >/dev/null
-          sudo chmod 0644 work/mnt_ven/etc/init/disable_ghost_touch.rc
-          sync
-          sudo umount work/mnt_ven
-          cp work/rom/boot.img work/boot/boot.img
-          cd work/boot
-          ../../tools/magiskboot unpack boot.img
-          if [ -f header ]; then
-            CUR=$(grep -E '^cmdline=' header | cut -d'=' -f2- || true)
-            echo "$CUR" | grep -q "rootwait" || sed -i "s|^cmdline=.*|cmdline=${CUR} rootwait|" header
-          fi
-          if [ -f ramdisk.cpio ]; then
-            mkdir -p ramdisk_dir && cd ramdisk_dir
-            cpio -idm < ../ramdisk.cpio || true
-            find . -name "fstab*" -exec python3 ../../../scripts/patch_crdroid_sd.py fstab {} /dev/block/mmcblk1p2 /dev/block/mmcblk1p3 /dev/block/mmcblk1p4 /dev/block/mmcblk1p5 \;
-            find . | cpio -o -H newc > ../ramdisk.cpio
-            cd ..
-          fi
-          ../../tools/magiskboot repack boot.img ../out/boot-sd.img
-      - name: Pack and upload artifact
-        run: tar -czf work/crdroid-riva-sdcard-pack.tar.gz -C work/out boot-sd.img system-sd.img vendor-sd.img
-      - uses: actions/upload-artifact@v4
-        with:
-          name: crdroid-riva-sdcard-pack
-          path: work/crdroid-riva-sdcard-pack.tar.gz
+          sudo chmod 0755 work/mnt_ven/bin/
